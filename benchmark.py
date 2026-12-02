@@ -8,30 +8,34 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from time import perf_counter
 
-SOURCE_FILE_COUNT = 3
-ROWS_PER_FILE = 100
+ROWS_PER_FILE = 10_000
+BATCH_FILE_COUNTS = {"small": 25, "large": 500}
 
 # A fixed seed and start time make the input rows reproducible.
 RANDOM_SEED = 42
 FIRST_EVENT_TIME = datetime(2025, 1, 1, tzinfo=UTC)
 
 
-def generate_input_files(input_directory: Path) -> list[Path]:
+def generate_input_files(
+    input_directory: Path, file_count: int = 3, rows_per_file: int = 100
+) -> list[Path]:
     import pandas as pd
 
     input_directory.mkdir(parents=True, exist_ok=True)
     random_generator = random.Random(RANDOM_SEED)
     input_files = []
 
-    for file_index in range(SOURCE_FILE_COUNT):
+    for file_index in range(file_count):
         # Give each file its own range of event IDs.
-        first_event_id = file_index * ROWS_PER_FILE + 1
+        first_event_id = file_index * rows_per_file + 1
         rows = []
-        for event_id in range(first_event_id, first_event_id + ROWS_PER_FILE):
+        for event_id in range(first_event_id, first_event_id + rows_per_file):
             rows.append(
                 {
                     "event_id": event_id,
-                    "event_time": FIRST_EVENT_TIME + timedelta(seconds=event_id - 1),
+                    # Keep every event within the same day as the batch grows.
+                    "event_time": FIRST_EVENT_TIME
+                    + timedelta(seconds=(event_id - 1) % 86_400),
                     "page_path": random_generator.choice(("/", "/catalog", "/help")),
                     "event_type": random_generator.choice(("page_view", "click")),
                     "session_id": random_generator.randint(1, 50),
@@ -167,13 +171,12 @@ def validate_outputs(input_files: list[Path], output_files: list[Path]) -> int:
 
 def main() -> None:
     data_directory = Path(__file__).resolve().parent / "benchmark_data"
-    input_files = generate_input_files(data_directory / "inputs")
+    data_directory.mkdir(parents=True, exist_ok=True)
 
     engines = (
         ("pandas", compact_with_pandas),
         ("duckdb", compact_with_duckdb),
     )
-    input_bytes = sum(path.stat().st_size for path in input_files)
     results_file = data_directory / "results.csv"
     # Each run replaces the previous results and records only validated trials.
     with results_file.open("w", newline="", encoding="utf-8") as results:
@@ -191,33 +194,39 @@ def main() -> None:
             ],
         )
         writer.writeheader()
-        for engine, compact in engines:
-            output_file = data_directory / f"{engine}.parquet"
-            elapsed_seconds, peak_memory_bytes = run_compaction_worker(
-                compact, input_files, output_file
+        for batch_size, file_count in BATCH_FILE_COUNTS.items():
+            batch_directory = data_directory / batch_size
+            input_files = generate_input_files(
+                batch_directory / "inputs", file_count, ROWS_PER_FILE
             )
-            row_count = validate_outputs(input_files, [output_file])
-            writer.writerow(
-                {
-                    "engine": engine,
-                    "batch_size": "tiny",
-                    "elapsed_seconds": elapsed_seconds,
-                    "peak_memory_bytes": peak_memory_bytes,
-                    "input_file_count": len(input_files),
-                    "input_row_count": row_count,
-                    "input_bytes": input_bytes,
-                    "output_bytes": output_file.stat().st_size,
-                }
-            )
-            print(
-                f"Compacted {len(input_files)} files into {output_file} ({row_count} rows)."
-            )
-            print(
-                f"Elapsed time {elapsed_seconds:.3f} seconds, "
-                f"peak process memory {peak_memory_bytes / (1024 * 1024):.1f} MiB."
-            )
+            input_bytes = sum(path.stat().st_size for path in input_files)
+            for engine, compact in engines:
+                output_file = batch_directory / f"{engine}.parquet"
+                elapsed_seconds, peak_memory_bytes = run_compaction_worker(
+                    compact, input_files, output_file
+                )
+                row_count = validate_outputs(input_files, [output_file])
+                writer.writerow(
+                    {
+                        "engine": engine,
+                        "batch_size": batch_size,
+                        "elapsed_seconds": elapsed_seconds,
+                        "peak_memory_bytes": peak_memory_bytes,
+                        "input_file_count": len(input_files),
+                        "input_row_count": row_count,
+                        "input_bytes": input_bytes,
+                        "output_bytes": output_file.stat().st_size,
+                    }
+                )
+                print(
+                    f"Compacted {len(input_files)} files into {output_file} ({row_count} rows)."
+                )
+                print(
+                    f"Elapsed time {elapsed_seconds:.3f} seconds, "
+                    f"peak process memory {peak_memory_bytes / (1024 * 1024):.1f} MiB."
+                )
 
-    print("Both outputs match the source rows.")
+    print("All outputs match the source rows.")
     print(f"Results written to {results_file}.")
 
 

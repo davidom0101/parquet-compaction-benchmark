@@ -1,5 +1,4 @@
 import csv
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -20,32 +19,60 @@ from benchmark import (
 )
 
 
-def test_benchmark_writes_csv_for_each_validated_trial(tmp_path: Path) -> None:
-    script = Path(__file__).resolve().parents[1] / "benchmark.py"
-    copied_script = tmp_path / "benchmark.py"
-    shutil.copyfile(script, copied_script)
+def test_generated_batch_is_reproducible_and_stays_within_one_day(
+    tmp_path: Path,
+) -> None:
+    input_directory = tmp_path / "inputs"
+    input_files = generate_input_files(
+        input_directory, file_count=2, rows_per_file=50_000
+    )
+    batches = [pd.read_parquet(path) for path in input_files]
+    assert [len(batch) for batch in batches] == [50_000, 50_000]
+    rows = pd.concat(batches, ignore_index=True)
+    assert rows["event_id"].tolist() == list(range(1, 100_001))
+    assert (rows["event_time"].dt.date == benchmark.FIRST_EVENT_TIME.date()).all()
+
+    regenerated_files = generate_input_files(
+        input_directory, file_count=2, rows_per_file=50_000
+    )
+    for batch, path in zip(batches, regenerated_files, strict=True):
+        pd.testing.assert_frame_equal(batch, pd.read_parquet(path))
+
+
+def test_benchmark_writes_csv_for_each_validated_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(benchmark, "__file__", str(tmp_path / "benchmark.py"))
+    monkeypatch.setattr(benchmark, "BATCH_FILE_COUNTS", {"small": 2, "large": 4})
+    monkeypatch.setattr(benchmark, "ROWS_PER_FILE", 100)
 
     # A second run must replace the first run's records.
     for _ in range(2):
-        subprocess.run([sys.executable, str(copied_script)], check=True)
+        benchmark.main()
         data_directory = tmp_path / "benchmark_data"
         with (data_directory / "results.csv").open(
             newline="", encoding="utf-8"
         ) as file:
             rows = list(csv.DictReader(file))
 
-        assert [row["engine"] for row in rows] == ["pandas", "duckdb"]
-        input_files = sorted((data_directory / "inputs").glob("*.parquet"))
+        assert [(row["batch_size"], row["engine"]) for row in rows] == [
+            ("small", "pandas"),
+            ("small", "duckdb"),
+            ("large", "pandas"),
+            ("large", "duckdb"),
+        ]
         for row in rows:
-            output_file = data_directory / f"{row['engine']}.parquet"
-            assert row["batch_size"] == "tiny"
+            batch_directory = data_directory / row["batch_size"]
+            input_files = sorted((batch_directory / "inputs").glob("*.parquet"))
+            output_file = batch_directory / f"{row['engine']}.parquet"
+            file_count = benchmark.BATCH_FILE_COUNTS[row["batch_size"]]
             assert float(row["elapsed_seconds"]) > 0
             assert int(row["peak_memory_bytes"]) > 0
-            assert int(row["input_file_count"]) == len(input_files) == 3
+            assert int(row["input_file_count"]) == len(input_files) == file_count
             assert (
                 int(row["input_row_count"])
                 == validate_outputs(input_files, [output_file])
-                == 300
+                == file_count * 100
             )
             assert int(row["input_bytes"]) == sum(
                 path.stat().st_size for path in input_files
@@ -60,6 +87,8 @@ def test_benchmark_does_not_record_an_invalid_output(
         raise ValueError("Output does not match the source rows")
 
     monkeypatch.setattr(benchmark, "__file__", str(tmp_path / "benchmark.py"))
+    monkeypatch.setattr(benchmark, "BATCH_FILE_COUNTS", {"small": 3})
+    monkeypatch.setattr(benchmark, "ROWS_PER_FILE", 100)
     monkeypatch.setattr(benchmark, "validate_outputs", reject_output)
 
     with pytest.raises(ValueError, match="Output does not match"):
