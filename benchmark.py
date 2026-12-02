@@ -1,8 +1,11 @@
 import random
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from multiprocessing import get_context
+from multiprocessing.connection import Connection
 from pathlib import Path
+from time import perf_counter
 
 SOURCE_FILE_COUNT = 3
 ROWS_PER_FILE = 100
@@ -43,23 +46,26 @@ def generate_input_files(input_directory: Path) -> list[Path]:
     return input_files
 
 
-def compact_with_pandas(input_files: list[Path], output_file: Path) -> None:
+def compact_with_pandas(input_files: list[Path], output_file: Path) -> float:
     # Local imports keep the two workers' engine dependencies separate.
     import pandas as pd
 
     # This baseline holds the source DataFrames and the combined result in memory.
+    started_at = perf_counter()
     dataframes = [pd.read_parquet(path, engine="pyarrow") for path in input_files]
     compacted = pd.concat(dataframes, ignore_index=True)
     compacted.to_parquet(
         output_file, engine="pyarrow", compression="snappy", index=False
     )
+    return perf_counter() - started_at
 
 
-def compact_with_duckdb(input_files: list[Path], output_file: Path) -> None:
+def compact_with_duckdb(input_files: list[Path], output_file: Path) -> float:
     import duckdb
 
     # DuckDB can stream rows from the Parquet scan directly to the output writer.
     with duckdb.connect() as connection:
+        started_at = perf_counter()
         connection.execute(
             """
             COPY (SELECT * FROM read_parquet($input_files))
@@ -70,26 +76,64 @@ def compact_with_duckdb(input_files: list[Path], output_file: Path) -> None:
                 "output_file": str(output_file),
             },
         )
+        return perf_counter() - started_at
+
+
+def measure_compaction(
+    compact: Callable[[list[Path], Path], float],
+    input_files: list[Path],
+    output_file: Path,
+    result_sender: Connection,
+) -> None:
+    # Prepare the counter before compaction so its imports are part of the baseline.
+    if sys.platform == "win32":
+        import psutil
+    else:
+        import resource
+
+    with result_sender:
+        elapsed_seconds = compact(input_files, output_file)
+
+        # OS high-water marks include native allocations, even after they are freed.
+        if sys.platform == "win32":
+            peak_memory_bytes = psutil.Process().memory_info().peak_wset
+        else:
+            peak_memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            peak_memory_bytes = int(peak_memory)
+            # macOS reports bytes, while Linux reports KiB.
+            if sys.platform != "darwin":
+                peak_memory_bytes *= 1024
+
+        result_sender.send((elapsed_seconds, peak_memory_bytes))
 
 
 def run_compaction_worker(
-    compact: Callable[[list[Path], Path], None],
+    compact: Callable[[list[Path], Path], float],
     input_files: list[Path],
     output_file: Path,
-) -> None:
+) -> tuple[float, int]:
+    """Return compaction seconds and the fresh worker's lifetime peak RSS in bytes."""
     # Spawn starts a fresh Python interpreter on every platform.
-    worker = get_context("spawn").Process(
-        target=compact, args=(input_files, output_file)
-    )
-    worker.start()
-    worker.join()
-    exit_code = worker.exitcode
-    worker.close()
-
-    if exit_code != 0:
-        raise RuntimeError(
-            f"Compaction worker for {output_file.name} failed with exit code {exit_code}"
+    context = get_context("spawn")
+    result_receiver, result_sender = context.Pipe(duplex=False)
+    with result_receiver, result_sender:
+        worker = context.Process(
+            target=measure_compaction,
+            args=(compact, input_files, output_file, result_sender),
         )
+        worker.start()
+        result_sender.close()
+        worker.join()
+        exit_code = worker.exitcode
+        worker.close()
+
+        if exit_code != 0:
+            raise RuntimeError(
+                f"Compaction worker for {output_file.name} failed with exit code {exit_code}"
+            )
+
+        elapsed_seconds, peak_memory_bytes = result_receiver.recv()
+        return elapsed_seconds, peak_memory_bytes
 
 
 def validate_outputs(input_files: list[Path], output_files: list[Path]) -> int:
@@ -127,10 +171,16 @@ def main() -> None:
     )
     for engine, compact in engines:
         output_file = data_directory / f"{engine}.parquet"
-        run_compaction_worker(compact, input_files, output_file)
+        elapsed_seconds, peak_memory_bytes = run_compaction_worker(
+            compact, input_files, output_file
+        )
         row_count = validate_outputs(input_files, [output_file])
         print(
             f"Compacted {len(input_files)} files into {output_file} ({row_count} rows)."
+        )
+        print(
+            f"Elapsed time {elapsed_seconds:.3f} seconds, "
+            f"peak process memory {peak_memory_bytes / (1024 * 1024):.1f} MiB."
         )
 
     print("Both outputs match the source rows.")
