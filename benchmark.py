@@ -51,6 +51,9 @@ def compact_with_pandas(input_files: list[Path], output_file: Path) -> float:
     # Local imports keep the two workers' engine dependencies separate.
     import pandas as pd
 
+    # Initialize Parquet support before timing, as DuckDB initializes its connection.
+    import pyarrow.parquet  # type: ignore[import-untyped]  # noqa: F401
+
     # This baseline holds the source DataFrames and the combined result in memory.
     started_at = perf_counter()
     dataframes = [pd.read_parquet(path, engine="pyarrow") for path in input_files]

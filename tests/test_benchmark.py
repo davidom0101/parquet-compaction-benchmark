@@ -96,6 +96,36 @@ def test_compaction_worker_reports_failure(tmp_path: Path) -> None:
     assert not output_file.exists()
 
 
+def test_pandas_initializes_parquet_before_timing(tmp_path: Path) -> None:
+    input_files = generate_input_files(tmp_path / "inputs")
+    script = """
+import sys
+from pathlib import Path
+import benchmark
+
+original_clock = benchmark.perf_counter
+
+def check_initialization():
+    assert "pyarrow.parquet" in sys.modules, "Parquet backend loaded inside timer"
+    return original_clock()
+
+benchmark.perf_counter = check_initialization
+benchmark.compact_with_pandas([Path(sys.argv[1])], Path(sys.argv[2]))
+"""
+    # A fresh interpreter exposes imports hidden by earlier tests.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(input_files[0]),
+            str(tmp_path / "pandas.parquet"),
+        ],
+        cwd=Path(benchmark.__file__).parent,
+        check=True,
+    )
+
+
 @pytest.mark.parametrize("compact", [compact_with_pandas, compact_with_duckdb])
 def test_compaction_worker_returns_measurements(
     tmp_path: Path, compact: Callable[[list[Path], Path], float]
