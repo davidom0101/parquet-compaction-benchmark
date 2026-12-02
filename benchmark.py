@@ -1,3 +1,4 @@
+import csv
 import random
 import sys
 from collections.abc import Callable
@@ -169,21 +170,52 @@ def main() -> None:
         ("pandas", compact_with_pandas),
         ("duckdb", compact_with_duckdb),
     )
-    for engine, compact in engines:
-        output_file = data_directory / f"{engine}.parquet"
-        elapsed_seconds, peak_memory_bytes = run_compaction_worker(
-            compact, input_files, output_file
+    input_bytes = sum(path.stat().st_size for path in input_files)
+    results_file = data_directory / "results.csv"
+    # Each run replaces the previous results and records only validated trials.
+    with results_file.open("w", newline="", encoding="utf-8") as results:
+        writer = csv.DictWriter(
+            results,
+            fieldnames=[
+                "engine",
+                "batch_size",
+                "elapsed_seconds",
+                "peak_memory_bytes",
+                "input_file_count",
+                "input_row_count",
+                "input_bytes",
+                "output_bytes",
+            ],
         )
-        row_count = validate_outputs(input_files, [output_file])
-        print(
-            f"Compacted {len(input_files)} files into {output_file} ({row_count} rows)."
-        )
-        print(
-            f"Elapsed time {elapsed_seconds:.3f} seconds, "
-            f"peak process memory {peak_memory_bytes / (1024 * 1024):.1f} MiB."
-        )
+        writer.writeheader()
+        for engine, compact in engines:
+            output_file = data_directory / f"{engine}.parquet"
+            elapsed_seconds, peak_memory_bytes = run_compaction_worker(
+                compact, input_files, output_file
+            )
+            row_count = validate_outputs(input_files, [output_file])
+            writer.writerow(
+                {
+                    "engine": engine,
+                    "batch_size": "tiny",
+                    "elapsed_seconds": elapsed_seconds,
+                    "peak_memory_bytes": peak_memory_bytes,
+                    "input_file_count": len(input_files),
+                    "input_row_count": row_count,
+                    "input_bytes": input_bytes,
+                    "output_bytes": output_file.stat().st_size,
+                }
+            )
+            print(
+                f"Compacted {len(input_files)} files into {output_file} ({row_count} rows)."
+            )
+            print(
+                f"Elapsed time {elapsed_seconds:.3f} seconds, "
+                f"peak process memory {peak_memory_bytes / (1024 * 1024):.1f} MiB."
+            )
 
     print("Both outputs match the source rows.")
+    print(f"Results written to {results_file}.")
 
 
 if __name__ == "__main__":

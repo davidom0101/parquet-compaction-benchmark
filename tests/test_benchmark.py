@@ -1,3 +1,7 @@
+import csv
+import shutil
+import subprocess
+import sys
 from collections.abc import Callable
 from os import getpid
 from pathlib import Path
@@ -6,6 +10,7 @@ from time import perf_counter
 import pandas as pd
 import pytest
 
+import benchmark
 from benchmark import (
     compact_with_duckdb,
     compact_with_pandas,
@@ -13,6 +18,57 @@ from benchmark import (
     run_compaction_worker,
     validate_outputs,
 )
+
+
+def test_benchmark_writes_csv_for_each_validated_trial(tmp_path: Path) -> None:
+    script = Path(__file__).resolve().parents[1] / "benchmark.py"
+    copied_script = tmp_path / "benchmark.py"
+    shutil.copyfile(script, copied_script)
+
+    # A second run must replace the first run's records.
+    for _ in range(2):
+        subprocess.run([sys.executable, str(copied_script)], check=True)
+        data_directory = tmp_path / "benchmark_data"
+        with (data_directory / "results.csv").open(
+            newline="", encoding="utf-8"
+        ) as file:
+            rows = list(csv.DictReader(file))
+
+        assert [row["engine"] for row in rows] == ["pandas", "duckdb"]
+        input_files = sorted((data_directory / "inputs").glob("*.parquet"))
+        for row in rows:
+            output_file = data_directory / f"{row['engine']}.parquet"
+            assert row["batch_size"] == "tiny"
+            assert float(row["elapsed_seconds"]) > 0
+            assert int(row["peak_memory_bytes"]) > 0
+            assert int(row["input_file_count"]) == len(input_files) == 3
+            assert (
+                int(row["input_row_count"])
+                == validate_outputs(input_files, [output_file])
+                == 300
+            )
+            assert int(row["input_bytes"]) == sum(
+                path.stat().st_size for path in input_files
+            )
+            assert int(row["output_bytes"]) == output_file.stat().st_size
+
+
+def test_benchmark_does_not_record_an_invalid_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reject_output(input_files: list[Path], output_files: list[Path]) -> int:
+        raise ValueError("Output does not match the source rows")
+
+    monkeypatch.setattr(benchmark, "__file__", str(tmp_path / "benchmark.py"))
+    monkeypatch.setattr(benchmark, "validate_outputs", reject_output)
+
+    with pytest.raises(ValueError, match="Output does not match"):
+        benchmark.main()
+
+    with (tmp_path / "benchmark_data" / "results.csv").open(
+        newline="", encoding="utf-8"
+    ) as file:
+        assert list(csv.DictReader(file)) == []
 
 
 def write_worker_pid(_input_files: list[Path], output_file: Path) -> float:
