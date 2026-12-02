@@ -1,9 +1,8 @@
 import random
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from multiprocessing import get_context
 from pathlib import Path
-
-import duckdb
-import pandas as pd
 
 SOURCE_FILE_COUNT = 3
 ROWS_PER_FILE = 100
@@ -14,6 +13,8 @@ FIRST_EVENT_TIME = datetime(2025, 1, 1, tzinfo=UTC)
 
 
 def generate_input_files(input_directory: Path) -> list[Path]:
+    import pandas as pd
+
     input_directory.mkdir(parents=True, exist_ok=True)
     random_generator = random.Random(RANDOM_SEED)
     input_files = []
@@ -42,17 +43,21 @@ def generate_input_files(input_directory: Path) -> list[Path]:
     return input_files
 
 
-def compact_with_pandas(input_files: list[Path], output_file: Path) -> int:
+def compact_with_pandas(input_files: list[Path], output_file: Path) -> None:
+    # Local imports keep the two workers' engine dependencies separate.
+    import pandas as pd
+
     # This baseline holds the source DataFrames and the combined result in memory.
     dataframes = [pd.read_parquet(path, engine="pyarrow") for path in input_files]
     compacted = pd.concat(dataframes, ignore_index=True)
     compacted.to_parquet(
         output_file, engine="pyarrow", compression="snappy", index=False
     )
-    return len(compacted)
 
 
 def compact_with_duckdb(input_files: list[Path], output_file: Path) -> None:
+    import duckdb
+
     # DuckDB can stream rows from the Parquet scan directly to the output writer.
     with duckdb.connect() as connection:
         connection.execute(
@@ -67,7 +72,29 @@ def compact_with_duckdb(input_files: list[Path], output_file: Path) -> None:
         )
 
 
-def validate_outputs(input_files: list[Path], output_files: list[Path]) -> None:
+def run_compaction_worker(
+    compact: Callable[[list[Path], Path], None],
+    input_files: list[Path],
+    output_file: Path,
+) -> None:
+    # Spawn starts a fresh Python interpreter on every platform.
+    worker = get_context("spawn").Process(
+        target=compact, args=(input_files, output_file)
+    )
+    worker.start()
+    worker.join()
+    exit_code = worker.exitcode
+    worker.close()
+
+    if exit_code != 0:
+        raise RuntimeError(
+            f"Compaction worker for {output_file.name} failed with exit code {exit_code}"
+        )
+
+
+def validate_outputs(input_files: list[Path], output_files: list[Path]) -> int:
+    import pandas as pd
+
     source_rows = pd.concat(
         [pd.read_parquet(path, engine="pyarrow") for path in input_files],
         ignore_index=True,
@@ -87,21 +114,25 @@ def validate_outputs(input_files: list[Path], output_files: list[Path]) -> None:
                 f"{output_file.name} does not match the source rows"
             ) from error
 
+    return len(source_rows)
+
 
 def main() -> None:
     data_directory = Path(__file__).resolve().parent / "benchmark_data"
     input_files = generate_input_files(data_directory / "inputs")
-    pandas_output = data_directory / "pandas.parquet"
-    row_count = compact_with_pandas(input_files, pandas_output)
-    print(
-        f"Compacted {len(input_files)} files into {pandas_output} ({row_count} rows)."
+
+    engines = (
+        ("pandas", compact_with_pandas),
+        ("duckdb", compact_with_duckdb),
     )
+    for engine, compact in engines:
+        output_file = data_directory / f"{engine}.parquet"
+        run_compaction_worker(compact, input_files, output_file)
+        row_count = validate_outputs(input_files, [output_file])
+        print(
+            f"Compacted {len(input_files)} files into {output_file} ({row_count} rows)."
+        )
 
-    duckdb_output = data_directory / "duckdb.parquet"
-    compact_with_duckdb(input_files, duckdb_output)
-    print(f"Compacted {len(input_files)} files into {duckdb_output}.")
-
-    validate_outputs(input_files, [pandas_output, duckdb_output])
     print("Both outputs match the source rows.")
 
 

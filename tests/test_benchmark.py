@@ -1,9 +1,33 @@
+from os import getpid
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from benchmark import validate_outputs
+from benchmark import compact_with_pandas, run_compaction_worker, validate_outputs
+
+
+def write_worker_pid(_input_files: list[Path], output_file: Path) -> None:
+    output_file.write_text(str(getpid()), encoding="utf-8")
+
+
+def test_compaction_worker_runs_in_a_separate_process(tmp_path: Path) -> None:
+    output_file = tmp_path / "pid.txt"
+
+    run_compaction_worker(write_worker_pid, [], output_file)
+
+    assert int(output_file.read_text(encoding="utf-8")) != getpid()
+
+
+def test_compaction_worker_reports_failure(tmp_path: Path) -> None:
+    output_file = tmp_path / "pandas.parquet"
+
+    with pytest.raises(RuntimeError, match=r"pandas\.parquet failed with exit code 1"):
+        run_compaction_worker(
+            compact_with_pandas, [tmp_path / "missing.parquet"], output_file
+        )
+
+    assert not output_file.exists()
 
 
 def test_validation_accepts_reordered_rows(tmp_path: Path) -> None:
