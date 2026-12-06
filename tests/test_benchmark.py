@@ -57,14 +57,25 @@ def test_benchmark_writes_csv_for_each_validated_trial(
 
         assert [(row["batch_size"], row["engine"]) for row in rows] == [
             ("small", "pandas"),
+            ("small", "pandas"),
+            ("small", "pandas"),
+            ("small", "duckdb"),
+            ("small", "duckdb"),
             ("small", "duckdb"),
             ("large", "pandas"),
+            ("large", "pandas"),
+            ("large", "pandas"),
+            ("large", "duckdb"),
+            ("large", "duckdb"),
             ("large", "duckdb"),
         ]
+        assert [int(row["trial"]) for row in rows] == [1, 2, 3] * 4
         for row in rows:
             batch_directory = data_directory / row["batch_size"]
             input_files = sorted((batch_directory / "inputs").glob("*.parquet"))
-            output_file = batch_directory / f"{row['engine']}.parquet"
+            output_file = (
+                batch_directory / f"{row['engine']}-trial-{row['trial']}.parquet"
+            )
             file_count = benchmark.BATCH_FILE_COUNTS[row["batch_size"]]
             assert float(row["elapsed_seconds"]) > 0
             assert int(row["peak_memory_bytes"]) > 0

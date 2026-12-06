@@ -9,7 +9,8 @@ from pathlib import Path
 from time import perf_counter
 
 ROWS_PER_FILE = 10_000
-BATCH_FILE_COUNTS = {"small": 25, "large": 500}
+BATCH_FILE_COUNTS = {"small": 25, "large": 1_000}
+TRIAL_COUNT = 3
 
 # A fixed seed and start time make the input rows reproducible.
 RANDOM_SEED = 42
@@ -185,6 +186,7 @@ def main() -> None:
             fieldnames=[
                 "engine",
                 "batch_size",
+                "trial",
                 "elapsed_seconds",
                 "peak_memory_bytes",
                 "input_file_count",
@@ -201,30 +203,33 @@ def main() -> None:
             )
             input_bytes = sum(path.stat().st_size for path in input_files)
             for engine, compact in engines:
-                output_file = batch_directory / f"{engine}.parquet"
-                elapsed_seconds, peak_memory_bytes = run_compaction_worker(
-                    compact, input_files, output_file
-                )
-                row_count = validate_outputs(input_files, [output_file])
-                writer.writerow(
-                    {
-                        "engine": engine,
-                        "batch_size": batch_size,
-                        "elapsed_seconds": elapsed_seconds,
-                        "peak_memory_bytes": peak_memory_bytes,
-                        "input_file_count": len(input_files),
-                        "input_row_count": row_count,
-                        "input_bytes": input_bytes,
-                        "output_bytes": output_file.stat().st_size,
-                    }
-                )
-                print(
-                    f"Compacted {len(input_files)} files into {output_file} ({row_count} rows)."
-                )
-                print(
-                    f"Elapsed time {elapsed_seconds:.3f} seconds, "
-                    f"peak process memory {peak_memory_bytes / (1024 * 1024):.1f} MiB."
-                )
+                for trial in range(1, TRIAL_COUNT + 1):
+                    # Keep each trial's output available for checking against its CSV row.
+                    output_file = batch_directory / f"{engine}-trial-{trial}.parquet"
+                    elapsed_seconds, peak_memory_bytes = run_compaction_worker(
+                        compact, input_files, output_file
+                    )
+                    row_count = validate_outputs(input_files, [output_file])
+                    writer.writerow(
+                        {
+                            "engine": engine,
+                            "batch_size": batch_size,
+                            "trial": trial,
+                            "elapsed_seconds": elapsed_seconds,
+                            "peak_memory_bytes": peak_memory_bytes,
+                            "input_file_count": len(input_files),
+                            "input_row_count": row_count,
+                            "input_bytes": input_bytes,
+                            "output_bytes": output_file.stat().st_size,
+                        }
+                    )
+                    print(
+                        f"Compacted {len(input_files)} files into {output_file} ({row_count} rows)."
+                    )
+                    print(
+                        f"Elapsed time {elapsed_seconds:.3f} seconds, "
+                        f"peak process memory {peak_memory_bytes / (1024 * 1024):.1f} MiB."
+                    )
 
     print("All outputs match the source rows.")
     print(f"Results written to {results_file}.")
