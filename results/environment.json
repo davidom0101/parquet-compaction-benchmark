@@ -1,0 +1,51 @@
+{
+  "recorded_at_utc": "2026-12-06T14:54:54.257342+00:00",
+  "results_file_modified_at_utc": "2026-12-06T14:38:33.411263+00:00",
+  "benchmark_commit": "50a746e780a4d87cc8252bcb88207ef3d0426126",
+  "benchmark_source_sha256": "678e642a606f17f025d360278f61debc597ddb2b8f028b06d30afa959b87d1d8",
+  "uv_lock_sha256": "bfaec9dfaad11d4b35ca71bb1398d8ea3483dad60aa2ff811c739069e0f572dd",
+  "results_sha256": "b412e00dd4f23d590a58e574773869cae4906e0d3d909f3ee27fe025b621a671",
+  "machine": {
+    "operating_system": "Windows-11-10.0.26200-SP0",
+    "architecture": "AMD64",
+    "processor": "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz",
+    "physical_cores": 4,
+    "logical_cpus": 8,
+    "ram_bytes": 25660203008
+  },
+  "software": {
+    "python": "3.13.2",
+    "uv": "uv 0.11.15 (3cffe97c2 2026-05-18 x86_64-pc-windows-msvc)",
+    "libraries": {
+      "pandas": "3.1.1",
+      "duckdb": "2.0.0",
+      "pyarrow": "26.0.1",
+      "numpy": "2.4.6",
+      "psutil": "7.2.2"
+    }
+  },
+  "workload": {
+    "seed": 42,
+    "first_event_time": "2025-01-01T00:00:00+00:00",
+    "rows_per_file": 10000,
+    "batch_file_counts": {
+      "small": 25,
+      "large": 1000
+    },
+    "trials_per_engine_and_batch": 3,
+    "compression": "snappy",
+    "engine_order": [
+      "pandas",
+      "duckdb"
+    ],
+    "execution_order": "Each batch runs three Pandas trials followed by three DuckDB trials.",
+    "threads": "Engine defaults"
+  },
+  "measurement": {
+    "runtime": "Seconds from the first input read through the completed output write. Pandas and its Parquet module are imported before timing. The DuckDB connection is opened before timing.",
+    "memory": "Fresh worker lifetime peak resident memory in bytes, collected from the Windows peak working set counter. Includes Python, imports, and native allocations.",
+    "validation": "All 12 outputs passed row and value comparison by event_id. Generation and validation run in the parent process outside the timed workers.",
+    "cache": "Filesystem caches were not cleared. Fresh processes isolate engine state, while files can remain cached between trials.",
+    "summary": "Independent medians of elapsed_seconds and peak_memory_bytes for each batch_size and engine."
+  }
+}

@@ -1,0 +1,5 @@
+batch_size,engine,median_elapsed_seconds,median_peak_memory_bytes
+small,pandas,0.2841323000029661,167579648.0
+small,duckdb,0.07051739998860285,86966272.0
+large,pandas,7.934066799993161,992727040.0
+large,duckdb,2.00218849995872,315686912.0

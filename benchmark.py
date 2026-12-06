@@ -170,6 +170,20 @@ def validate_outputs(input_files: list[Path], output_files: list[Path]) -> int:
     return len(source_rows)
 
 
+def summarize_results(results_file: Path) -> Path:
+    """Write the median runtime and peak memory for each batch and engine."""
+    import pandas as pd
+
+    trials = pd.read_csv(results_file)
+    summary = trials.groupby(["batch_size", "engine"], sort=False, as_index=False).agg(
+        median_elapsed_seconds=("elapsed_seconds", "median"),
+        median_peak_memory_bytes=("peak_memory_bytes", "median"),
+    )
+    summary_file = results_file.with_name("summary.csv")
+    summary.to_csv(summary_file, index=False)
+    return summary_file
+
+
 def main() -> None:
     data_directory = Path(__file__).resolve().parent / "benchmark_data"
     data_directory.mkdir(parents=True, exist_ok=True)
@@ -180,6 +194,7 @@ def main() -> None:
     )
     results_file = data_directory / "results.csv"
     # Each run replaces the previous results and records only validated trials.
+    results_file.with_name("summary.csv").unlink(missing_ok=True)
     with results_file.open("w", newline="", encoding="utf-8") as results:
         writer = csv.DictWriter(
             results,
@@ -233,6 +248,8 @@ def main() -> None:
 
     print("All outputs match the source rows.")
     print(f"Results written to {results_file}.")
+    summary_file = summarize_results(results_file)
+    print(f"Medians written to {summary_file}.")
 
 
 if __name__ == "__main__":

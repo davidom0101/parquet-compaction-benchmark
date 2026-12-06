@@ -4,6 +4,7 @@ import sys
 from collections.abc import Callable
 from os import getpid
 from pathlib import Path
+from statistics import median
 from time import perf_counter
 
 import pandas as pd
@@ -90,6 +91,25 @@ def test_benchmark_writes_csv_for_each_validated_trial(
             )
             assert int(row["output_bytes"]) == output_file.stat().st_size
 
+        with (data_directory / "summary.csv").open(
+            newline="", encoding="utf-8"
+        ) as file:
+            summaries = list(csv.DictReader(file))
+        assert len(summaries) == 4
+        for summary in summaries:
+            trials = [
+                row
+                for row in rows
+                if row["batch_size"] == summary["batch_size"]
+                and row["engine"] == summary["engine"]
+            ]
+            assert float(summary["median_elapsed_seconds"]) == pytest.approx(
+                median(float(row["elapsed_seconds"]) for row in trials)
+            )
+            assert float(summary["median_peak_memory_bytes"]) == median(
+                int(row["peak_memory_bytes"]) for row in trials
+            )
+
 
 def test_benchmark_does_not_record_an_invalid_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -101,10 +121,15 @@ def test_benchmark_does_not_record_an_invalid_output(
     monkeypatch.setattr(benchmark, "BATCH_FILE_COUNTS", {"small": 3})
     monkeypatch.setattr(benchmark, "ROWS_PER_FILE", 100)
     monkeypatch.setattr(benchmark, "validate_outputs", reject_output)
+    data_directory = tmp_path / "benchmark_data"
+    data_directory.mkdir()
+    summary_file = data_directory / "summary.csv"
+    summary_file.write_text("previous results", encoding="utf-8")
 
     with pytest.raises(ValueError, match="Output does not match"):
         benchmark.main()
 
+    assert not summary_file.exists()
     with (tmp_path / "benchmark_data" / "results.csv").open(
         newline="", encoding="utf-8"
     ) as file:
