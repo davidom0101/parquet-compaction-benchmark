@@ -6,7 +6,7 @@ Data pipelines can produce thousands of small Parquet files. Opening each file a
 
 Using synthetic website events, this benchmark compares the runtime and peak RAM needed to compact the same files with Pandas and DuckDB, using their default settings.
 
-On this laptop, DuckDB compacted 1,000 Parquet files containing 10 million rows about four times as fast as the Pandas read-and-concatenate implementation, while using 68% less peak RAM. DuckDB's output was 39% larger with the default writer settings.
+On my laptop, DuckDB compacted 1,000 Parquet files containing 10 million rows about four times as fast as the Pandas read-and-concatenate implementation, while using 68% less peak RAM. DuckDB's output was 39% larger with the default writer settings.
 
 ## Why I built this
 
@@ -23,6 +23,10 @@ This benchmark uses DuckDB's default settings; it does not apply the original jo
 
 Each result is the median, or middle value, of three runs per tool and batch, recorded on 6 December 2026. All 12 output files matched the original rows.
 
+![Bar charts comparing median runtime, peak RAM, and output file size for Pandas and DuckDB on the 10-million-row batch.](results/comparison.png)
+
+The chart shows the 10-million-row batch, using medians from the [recorded trials](results/results.csv). Each panel has its own scale; lower values are better. The table includes both batch sizes.
+
 | Batch | Tool | Median runtime | Median peak RAM |
 |---|---|---:|---:|
 | 250,000 rows | Pandas | 0.284 s | 159.8 MiB |
@@ -35,7 +39,7 @@ Each result is the median, or middle value, of three runs per tool and batch, re
 - At 10 million rows, DuckDB used about **68% less peak RAM than Pandas**. That gives a compaction job more headroom on a server shared with other workloads.
 - It also completed the large batch in about **75% less time**. For this workload, reducing memory use came with a shorter runtime.
 - On the small batch, DuckDB also used about **75% less time**. Both tools finished in under a second, so the practical speed benefit is modest for an occasional small job.
-- There was a storage tradeoff. DuckDB's large output was about **39% larger than Pandas'**, using the default writer settings.
+- There was a storage tradeoff. DuckDB's large output was about **39% larger than Pandas'**, using the default writer settings. Both use Snappy compression, but differences in [row-group sizes](https://duckdb.org/docs/2.0/data/parquet/tips#selecting-a-row_group_size) and [column encodings](https://arrow.apache.org/docs/python/generated/pyarrow.parquet.write_table.html) could contribute to the size difference. The cause has not been verified. Tuning these settings may reduce the size difference, but this has not been tested.
 - These results support replacing the original Pandas read and concatenate approach with DuckDB for this compaction job. A Pandas implementation that processes smaller batches would need its own comparison.
 
 ## Dataset
