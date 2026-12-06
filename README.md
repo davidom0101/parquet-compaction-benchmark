@@ -53,6 +53,46 @@ Both implementations read the same explicit file list and write one Snappy-compr
 
 Generation, validation, and summary calculation run in the parent process outside the measured workers. The code is in [benchmark.py](benchmark.py), with focused checks in [tests/test_benchmark.py](tests/test_benchmark.py).
 
+## Run the benchmark
+
+You need Git and uv installed. The project selects Python 3.13 through `.python-version`, and uv can download it when needed. Allow disk space for 1,025 input files and 12 compacted outputs. Generation and full-data validation can make the complete run take several minutes.
+
+```sh
+git clone https://github.com/davidom0101/parquet-compaction-benchmark.git
+cd parquet-compaction-benchmark
+uv sync --locked
+uv run python benchmark.py
+```
+
+The command generates both batches, runs 12 trials, validates each output, and writes these files.
+
+| Location | Contents |
+|---|---|
+| `benchmark_data/results.csv` | One record per validated trial, with seconds, peak memory in bytes, counts, and input and output bytes |
+| `benchmark_data/summary.csv` | Median seconds and median peak memory in bytes for each batch and engine |
+| `benchmark_data/small/inputs/` | The 25 small-batch input files |
+| `benchmark_data/large/inputs/` | The 1,000 large-batch input files |
+| `benchmark_data/<batch>/<engine>-trial-<number>.parquet` | Each trial's compacted output |
+
+Each rerun regenerates the same input rows and replaces its trial outputs and CSV files. A failed trial stops the command. The results CSV then contains the trials that passed validation, and a summary is written once all trials succeed.
+
+The `results/` directory holds the recorded run used in this case study. New runs write to `benchmark_data/`, which Git ignores. The generator and trial settings are constants at the top of `benchmark.py`.
+
+To recalculate the medians from the saved trial CSV, run this command from the repository root.
+
+```sh
+uv run python -c "from pathlib import Path; from benchmark import summarize_results; summarize_results(Path('results/results.csv'))"
+```
+
+To run the tests, use the test dependency group. The tests use temporary directories and small batches.
+
+```sh
+uv sync --locked --group test
+uv run --group test python -m pytest
+```
+
+The benchmark and test commands were verified on 6 December 2026 from a fresh local clone on Windows 11 with Python 3.13.5. The benchmark produced 12 validated trial records and four median summaries, and all 12 tests passed.
+
 ## Benchmark environment
 
 | Item | Recorded value |
